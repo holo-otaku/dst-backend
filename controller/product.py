@@ -1,5 +1,6 @@
 from flask import jsonify, make_response, request
 from controller import field_value, image_store, product_query, product_write
+from models.image import Image
 from models.series import Item
 from models.shared import db
 from utils.permissions import has_permission
@@ -135,6 +136,16 @@ def export_excel(data):
         for col, name in enumerate(all_field_names):
             worksheet.write(0, col, name)
 
+        # 一次載入所有圖片資料列，image_store.path() 才不用每格查一次 DB
+        # （session 只存弱參照，loaded_images 要留到迴圈結束）
+        image_ids = {
+            field_value.image_id(attr["value"])
+            for row in rows for attr in row["attributes"] if attr["dataType"] == "picture"
+        }
+        loaded_images = db.session.query(Image).filter(  # noqa: F841
+            Image.id.in_([int(i) for i in image_ids if i and i.isdecimal()])
+        ).all() if image_ids else []
+
         # 寫入每列資料
         for row_idx, row in enumerate(rows, start=1):
             # 如果這一行有圖片，設定行高
@@ -154,7 +165,7 @@ def export_excel(data):
                     try:
                         image_id = field_value.image_id(value)
                         if image_id:
-                            image_path = image_store.path(image_id)
+                            image_path = image_store.path(int(image_id))
                             if image_path:
                                 # 插入圖片到 Excel
                                 worksheet.insert_image(row_idx, col_idx, image_path, {
