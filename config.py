@@ -23,4 +23,9 @@ class Config:
         'DST_MSSQL', 'Driver={FreeTDS};Server=ip;port=4876;UID=sa;PWD=password;Database=db')
     MAX_CONTENT_LENGTH = 64 * 1024 * 1024  # 單一請求上限（含 base64 圖片）
     IMG_PATH = os.environ.get(
-        'IMG_PATH', './img')
+        'IMG_PATH', './img')  # Image.path 的前綴，檔案本身在 SeaweedFS
+    # SeaweedFS 的 S3 API；預設值對應 docker-compose.yml 的本機開發環境
+    S3_ENDPOINT_URL = os.environ.get('S3_ENDPOINT_URL', 'http://localhost:8333')
+    S3_BUCKET = os.environ.get('S3_BUCKET', 'dst')
+    S3_ACCESS_KEY = os.environ.get('S3_ACCESS_KEY', 'admin')
+    S3_SECRET_KEY = os.environ.get('S3_SECRET_KEY', 'admin')

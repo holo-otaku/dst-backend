@@ -37,6 +37,31 @@ services:
       interval: 5s
       retries: 20
 
+  # 只有 S3（要金鑰）聽在容器外；filer、master 沒有帳號密碼，只聽容器內的 127.0.0.1
+  seaweedfs:
+    image: chrislusf/seaweedfs:4.58
+    container_name: dst-seaweedfs
+    ports:
+      - "127.0.0.1:8333:8333"
+    environment:
+      AWS_ACCESS_KEY_ID: admin
+      AWS_SECRET_ACCESS_KEY: admin
+    command: server -dir=/data -ip=127.0.0.1 -ip.bind=127.0.0.1 -s3 -s3.ip.bind=0.0.0.0 -s3.port.iceberg=0 -s3.port.lance=0 -master.volumeSizeLimitMB=1024 -volume.max=0 -master.electionTimeout=1s
+    post_start:
+      # 建立 bucket；fsync：回應上傳成功時檔案已經落地，DB 才 commit（設定存在 volume 裡，重複執行沒關係）
+      - command:
+          - sh
+          - -c
+          - |
+            until printf 's3.bucket.create -name dst\nfs.configure -locationPrefix=/buckets/dst/ -fsync=true -apply\n' | weed shell 2>&1 | grep -q '"fsync":  *true'; do sleep 1; done
+    volumes:
+      - seaweed_data:/data
+    healthcheck:
+      # 拿得到 fid 才代表可以寫入；/healthz 在重啟後會早十幾秒就回正常
+      test: ["CMD-SHELL", "curl -sf http://127.0.0.1:9333/dir/assign | grep -q fid && curl -s -o /dev/null http://127.0.0.1:8333/"]
+      interval: 5s
+      retries: 20
+
   backend:
     build: .
     container_name: dst-backend
@@ -46,13 +71,19 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+      seaweedfs:
+        condition: service_healthy
     env_file: .env  # JWT_SECRET_KEY 等密鑰；下面 environment 的值優先
     environment:
       SQLALCHEMY_DATABASE_URI: postgresql+psycopg://admin:admin@postgres:5432/dst
       IMG_PATH: ./img
+      S3_ENDPOINT_URL: http://seaweedfs:8333
+      S3_BUCKET: dst
+      S3_ACCESS_KEY: admin
+      S3_SECRET_KEY: admin
       GUNICORN_WORKERS: 2
     volumes:
-      - ./img:/usr/app/img
+      - ./img:/usr/app/img  # 只給 scripts.images_seaweedfs 搬移用
     command: >
       sh -c "flask --app app db upgrade
       && python -c 'from app import app; from controller.permission import create_default_permissions; from controller.role import create_admin_role; from controller.user import create_admin_user; app.app_context().push(); create_default_permissions(); create_admin_role(); create_admin_user()'
@@ -75,3 +106,4 @@ services:
 volumes:
   mysql_data:
   pg_data:
+  seaweed_data:

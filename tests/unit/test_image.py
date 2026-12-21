@@ -2,13 +2,15 @@ import io
 import pytest
 from PIL import Image as PILImage
 from .client import app
+from controller import image_store
 from controller.image import create, read
 from models.image import Image
 from models.shared import db
+from tests.conftest import stored_files
 
 
-def test_create_saves_file_and_path(app, tmp_path):
-    app.config["IMG_PATH"] = str(tmp_path)
+def test_create_saves_file_and_path(app, s3):
+    app.config.update(IMG_PATH="./img", **s3)
     png = io.BytesIO()
     PILImage.new("RGB", (4, 4), "red").save(png, "PNG")
 
@@ -17,15 +19,16 @@ def test_create_saves_file_and_path(app, tmp_path):
     ):
         response = create()
         image = db.session.get(Image, response.get_json()["image_id"])
+        assert image_store.read(image.id) == png.getvalue()
 
     assert response.status_code == 201
-    assert image.path.startswith(str(tmp_path))
-    with open(image.path, "rb") as f:
-        assert f.read() == png.getvalue()
+
+    # 舊版程式直接拿 path 開檔，回退時要用，格式不能變
+    assert image.path == f"./img/{image.name}.png"
 
 
-def test_create_rejects_non_image(app, tmp_path):
-    app.config["IMG_PATH"] = str(tmp_path)
+def test_create_rejects_non_image(app, s3):
+    app.config.update(IMG_PATH="./img", **s3)
 
     with app.test_request_context(
         method="POST", data={"image_data": (io.BytesIO(b"not an image"), "a.png")}
@@ -34,20 +37,22 @@ def test_create_rejects_non_image(app, tmp_path):
         assert db.session.query(Image).count() == 0
 
     assert response.status_code == 400
-    assert list(tmp_path.iterdir()) == []
+    assert stored_files(app) == []
 
 
 @pytest.mark.parametrize(
     "image_format, mimetype, extension",
     [("PNG", "image/png", "png"), ("JPEG", "image/jpeg", "jpg")],
 )
-def test_read_detects_real_format(app, tmp_path, image_format, mimetype, extension):
+def test_read_detects_real_format(app, s3, image_format, mimetype, extension):
     # Files are always named .png regardless of the uploaded format
-    path = tmp_path / "image_1_1.png"
-    PILImage.new("RGB", (4, 4), "red").save(path, image_format)
+    app.config.update(s3)
+    data = io.BytesIO()
+    PILImage.new("RGB", (4, 4), "red").save(data, image_format)
 
     with app.test_request_context():
-        db.session.add(Image(id=1, name="test", path=str(path)))
+        image_store.put_file("img/image_1_1.png", data.getvalue())
+        db.session.add(Image(id=1, name="test", path="img/image_1_1.png"))
         db.session.commit()
 
         response = read(1)
@@ -58,12 +63,12 @@ def test_read_detects_real_format(app, tmp_path, image_format, mimetype, extensi
     response.close()
 
 
-def test_read_unknown_format_falls_back_to_octet_stream(app, tmp_path):
-    path = tmp_path / "image_1_1.png"
-    path.write_bytes(b"not an image")
+def test_read_unknown_format_falls_back_to_octet_stream(app, s3):
+    app.config.update(s3)
 
     with app.test_request_context():
-        db.session.add(Image(id=1, name="test", path=str(path)))
+        image_store.put_file("img/image_1_1.png", b"not an image")
+        db.session.add(Image(id=1, name="test", path="img/image_1_1.png"))
         db.session.commit()
 
         response = read(1)

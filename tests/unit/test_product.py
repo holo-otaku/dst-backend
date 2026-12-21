@@ -1,10 +1,9 @@
-"""Product create/read/edit/copy/delete through the real routes, DB and image directory."""
-import os
-
+"""Product create/read/edit/copy/delete through the real routes, DB and image storage."""
 from models.archive import Archive
 from models.image import Image
 from models.series import Series, Field, Item
 from models.shared import db
+from tests.conftest import stored_files
 from tests.unit.test_api_smoke import png, png_data_url
 from tests.unit.test_security_fixes import ctx, user, auth  # noqa: F401
 
@@ -33,10 +32,6 @@ def create(c, h, sid, fid, **values):
     return c.post("/product", json=[{"seriesId": sid, "attributes": attrs}], headers=h)
 
 
-def files(app):
-    return sorted(os.listdir(app.config["IMG_PATH"]))
-
-
 def test_create_validates_before_writing(ctx):
     app, c = ctx
     u = user("u", ALL)
@@ -60,7 +55,7 @@ def test_failed_batch_create_leaves_no_rows_or_files(ctx):
                                              {"fieldId": fid["price"], "value": "abc"}]}]
     assert c.post("/product", json=body, headers=auth(u)).status_code == 400
     assert Item.query.count() == 0 and Image.query.count() == 0
-    assert files(app) == []
+    assert stored_files(app) == []
 
 
 def test_read_matches_search_row(ctx):
@@ -104,7 +99,7 @@ def test_edit_replaces_picture_and_removes_old_file(ctx):
     sid, fid = seed(u)
     h = auth(u)
     item_id = create(c, h, sid, fid, 供應商料號="S", pic=png_data_url()).get_json()["data"][0]["id"]
-    [old_file] = files(app)
+    [old_file] = stored_files(app)
 
     edit = [{"itemId": item_id, "attributes": [{"fieldId": fid["pic"], "value": png_data_url("blue")},
                                                {"fieldId": fid["price"], "value": "17.70"}]}]
@@ -112,11 +107,11 @@ def test_edit_replaces_picture_and_removes_old_file(ctx):
     values = {a["fieldName"]: a["value"] for a in c.get(f"/product/{item_id}", headers=h).get_json()["data"]["attributes"]}
     assert values["price"] == "17.70"
     assert c.get(values["pic"], headers=h).data == png("blue")
-    assert old_file not in files(app) and len(files(app)) == 1
+    assert old_file not in stored_files(app) and len(stored_files(app)) == 1
 
     clear = [{"itemId": item_id, "attributes": [{"fieldId": fid["pic"], "value": ""}]}]
     assert c.patch("/product/edit", json=clear, headers=h).status_code == 200
-    assert files(app) == [] and Image.query.count() == 0
+    assert stored_files(app) == [] and Image.query.count() == 0
 
 
 def test_failed_batch_edit_changes_nothing(ctx):
@@ -127,7 +122,7 @@ def test_failed_batch_edit_changes_nothing(ctx):
     h = auth(u)
     first = create(c, h, sid, fid, 供應商料號="A", pic=png_data_url()).get_json()["data"][0]["id"]
     second = create(c, h, sid, fid, 供應商料號="B").get_json()["data"][0]["id"]
-    before = files(app)
+    before = stored_files(app)
 
     edit = [{"itemId": first, "attributes": [{"fieldId": fid["price"], "value": "5"},
                                              {"fieldId": fid["pic"], "value": png_data_url("blue")}]},
@@ -137,7 +132,7 @@ def test_failed_batch_edit_changes_nothing(ctx):
 
     db.session.expire_all()
     assert str(fid["price"]) not in db.session.get(Item, first).attributes
-    assert files(app) == before
+    assert stored_files(app) == before
 
 
 def test_edit_hidden_items_and_fields(ctx):
@@ -181,7 +176,7 @@ def test_copy(ctx):
     copy_id = c.post("/product/copy", json={"itemIds": [item_id]}, headers=h).get_json()["data"][0]["id"]
     values = {a["fieldName"]: a["value"] for a in c.get(f"/product/{copy_id}", headers=h).get_json()["data"]["attributes"]}
     assert values["供應商料號"] == "copy S" and values["DST料號"] == "D"
-    assert c.get(values["pic"], headers=h).data == png() and len(files(app)) == 2
+    assert c.get(values["pic"], headers=h).data == png() and len(stored_files(app)) == 2
 
     db.session.add(Archive(item_id=item_id, archived_by=owner))
     db.session.commit()
