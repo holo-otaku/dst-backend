@@ -21,7 +21,7 @@ from middlewares.middlewares import Middlewares
 
 
 @pytest.fixture
-def ctx(tmp_path, seaweedfs):
+def ctx(tmp_path, s3):
     app = Flask(__name__)
     app.config.update(
         TESTING=True,
@@ -29,7 +29,7 @@ def ctx(tmp_path, seaweedfs):
         SQLALCHEMY_DATABASE_URI=os.environ.get("TEST_DATABASE_URI", "sqlite:///:memory:"),
         JWT_SECRET_KEY="test-secret-key-that-is-long-enough-32b",
         IMG_PATH=str(tmp_path),
-        SEAWEEDFS_URL=seaweedfs,
+        **s3,
     )
     db.init_app(app)
     JWTManager(app)

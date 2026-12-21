@@ -3,8 +3,10 @@ import io
 import os
 import zipfile
 
+import boto3
 import pytest
-import requests
+from botocore.exceptions import EndpointConnectionError, ParamValidationError
+from botocore.stub import Stubber
 
 from controller import image_store
 from models.image import Image
@@ -16,7 +18,7 @@ from tests.unit.test_api_smoke import png, png_data_url
 from tests.unit.test_product import ALL, create, seed
 from tests.unit.test_security_fixes import ctx, user, auth  # noqa: F401
 
-DOWN = "http://127.0.0.1:1/dst/files"  # 沒有人在聽的 port
+DOWN = "http://127.0.0.1:1"  # 沒有人在聽的 port
 
 
 @pytest.fixture
@@ -39,8 +41,8 @@ def edit_picture(c, h, fid, item_id, value):
 def test_outage_is_an_error_not_a_missing_image(product):
     app, c, h, sid, fid, item_id = product
     image_id = Image.query.one().id
-    url = app.config["SEAWEEDFS_URL"]
-    app.config["SEAWEEDFS_URL"] = DOWN
+    url = app.config["S3_ENDPOINT_URL"]
+    app.config["S3_ENDPOINT_URL"] = DOWN
 
     for res in (
         c.get(f"/image/{image_id}", headers=h),
@@ -52,30 +54,37 @@ def test_outage_is_an_error_not_a_missing_image(product):
         assert res.status_code == 500 and "127.0.0.1" not in res.get_data(as_text=True)
 
     # 失敗的寫入不留資料列，恢復後原本的圖片還在
-    app.config["SEAWEEDFS_URL"] = url
+    app.config["S3_ENDPOINT_URL"] = url
     assert Item.query.count() == 1 and Image.query.count() == 1
     assert c.get(f"/image/{image_id}", headers=h).data == png()
 
 
-def test_storage_server_error_is_not_a_missing_file(product, monkeypatch):
-    # 重啟中的 SeaweedFS 會回 5xx；當成「不存在」的話，複製產品會默默掉圖
+@pytest.mark.parametrize("status, code", [
+    (503, "ServiceUnavailable"), (404, "NoSuchBucket"), (403, "SignatureDoesNotMatch"),
+])
+def test_storage_error_is_not_a_missing_file(product, monkeypatch, status, code):
+    # 重啟中的 SeaweedFS 或設錯 bucket、金鑰；當成「不存在」的話，複製產品會默默掉圖
     _, c, h, _, _, item_id = product
-    response = requests.Response()
-    response.status_code = 503
-    monkeypatch.setattr(image_store.requests, "get", lambda *args, **kwargs: response)
-    assert c.get(f"/image/{Image.query.one().id}", headers=h).status_code == 500
-    assert c.post("/product/copy", json={"itemIds": [item_id]}, headers=h).status_code == 500
+    client = boto3.client("s3", region_name="us-east-1", aws_access_key_id="x", aws_secret_access_key="x")
+    monkeypatch.setattr(image_store, "_client", lambda *args: client)
+    with Stubber(client) as stub:
+        stub.add_client_error("get_object", code, http_status_code=status)
+        stub.add_client_error("get_object", code, http_status_code=status)
+        assert c.get(f"/image/{Image.query.one().id}", headers=h).status_code == 500
+        assert c.post("/product/copy", json={"itemIds": [item_id]}, headers=h).status_code == 500
+        stub.assert_no_pending_responses()
     assert Item.query.count() == 1
 
 
 def test_failed_file_delete_does_not_fail_the_edit(product, monkeypatch):
     app, c, h, _, fid, item_id = product
 
-    def broken(*args, **kwargs):
-        raise requests.ConnectionError("down")
-    monkeypatch.setattr(image_store.requests, "delete", broken)
-
-    assert edit_picture(c, h, fid, item_id, png_data_url("blue")).status_code == 200
+    def broken(**kwargs):
+        raise EndpointConnectionError(endpoint_url="down")
+    client, _ = image_store._object("x")
+    with monkeypatch.context() as patch:
+        patch.setattr(client, "delete_object", broken)
+        assert edit_picture(c, h, fid, item_id, png_data_url("blue")).status_code == 200
     assert c.get(f"/image/{Image.query.one().id}", headers=h).data == png("blue")
     assert len(stored_files(app)) == 2  # 舊檔案刪不掉，只是多一個孤兒
 
@@ -83,7 +92,8 @@ def test_failed_file_delete_does_not_fail_the_edit(product, monkeypatch):
 def test_missing_file_is_404_and_marked_in_export(product):
     app, c, h, sid, _, _ = product
     image = Image.query.one()
-    requests.delete(f"{app.config['SEAWEEDFS_URL']}/{image.name}.png", timeout=5)
+    client, key = image_store._object(image.path)
+    client.delete_object(**key)
     assert c.get(f"/image/{image.id}", headers=h).status_code == 404
     export = c.post("/product/export", json={"seriesId": sid}, headers=h)
     assert "圖片不存在" in zipfile.ZipFile(io.BytesIO(export.data)).read("xl/sharedStrings.xml").decode()
@@ -101,10 +111,10 @@ def test_export_embeds_image_and_browser_can_revalidate(product):
     assert c.get(f"/image/{image_id}", headers={**h, "If-None-Match": etag}).status_code == 304
 
 
-def test_path_without_file_name_never_touches_the_directory(product):
+def test_path_without_file_name_is_refused(product):
     app, *_ = product
     for call in (image_store.get_file, lambda path: image_store.put_file(path, b"x")):
-        with pytest.raises(ValueError):
+        with pytest.raises(ParamValidationError):
             call("img/")
     assert len(stored_files(app)) == 1
 
@@ -150,10 +160,10 @@ def test_push_resumes_after_interruption_and_repairs_bad_copies(legacy, monkeypa
     def flaky(path, data):
         calls.append(path)
         if len(calls) == 3:
-            raise requests.ConnectionError("down")
+            raise ConnectionError("down")
         real_put(path, data)
     monkeypatch.setattr(image_store, "put_file", flaky)
-    with pytest.raises(requests.ConnectionError):
+    with pytest.raises(ConnectionError):
         images_seaweedfs.push()
 
     monkeypatch.setattr(image_store, "put_file", real_put)

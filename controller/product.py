@@ -5,7 +5,6 @@ from models.series import Item
 from models.shared import db
 from utils.permissions import has_permission
 from modules.exception import handle_exceptions
-import requests
 import xlsxwriter
 from io import BytesIO
 from flask import send_file
@@ -180,7 +179,7 @@ def export_excel(data):
                                 worksheet.write(row_idx, col_idx, "圖片不存在")
                         else:
                             worksheet.write(row_idx, col_idx, value)
-                    except requests.RequestException:
+                    except image_store.ERRORS:
                         # 儲存服務有問題時整份失敗，不要匯出一份缺圖的檔案
                         raise
                     except Exception as e:
