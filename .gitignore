@@ -10,6 +10,8 @@ venv/
 app.log.*
 Lib/
 Scripts/
+# macOS 不分大小寫，上一行會連 scripts/ 一起忽略
+!scripts/
 pyvenv.cfg
 myapp/Logs/Logs/
 bin/
