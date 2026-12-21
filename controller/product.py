@@ -5,6 +5,7 @@ from models.series import Item
 from models.shared import db
 from utils.permissions import has_permission
 from modules.exception import handle_exceptions
+import requests
 import xlsxwriter
 from io import BytesIO
 from flask import send_file
@@ -136,7 +137,7 @@ def export_excel(data):
         for col, name in enumerate(all_field_names):
             worksheet.write(0, col, name)
 
-        # 一次載入所有圖片資料列，image_store.path() 才不用每格查一次 DB
+        # 一次載入所有圖片資料列，image_store.read() 才不用每格查一次 DB
         # （session 只存弱參照，loaded_images 要留到迴圈結束）
         image_ids = {
             field_value.image_id(attr["value"])
@@ -165,10 +166,11 @@ def export_excel(data):
                     try:
                         image_id = field_value.image_id(value)
                         if image_id:
-                            image_path = image_store.path(int(image_id))
-                            if image_path:
+                            image_data = image_store.read(int(image_id))
+                            if image_data is not None:
                                 # 插入圖片到 Excel
-                                worksheet.insert_image(row_idx, col_idx, image_path, {
+                                worksheet.insert_image(row_idx, col_idx, f"{image_id}.png", {
+                                    'image_data': BytesIO(image_data),
                                     'x_scale': 0.3,  # 縮放比例
                                     'y_scale': 0.3,
                                     'x_offset': 2,   # 偏移
@@ -178,6 +180,9 @@ def export_excel(data):
                                 worksheet.write(row_idx, col_idx, "圖片不存在")
                         else:
                             worksheet.write(row_idx, col_idx, value)
+                    except requests.RequestException:
+                        # 儲存服務有問題時整份失敗，不要匯出一份缺圖的檔案
+                        raise
                     except Exception as e:
                         # 如果圖片處理失敗，寫入錯誤訊息
                         worksheet.write(row_idx, col_idx, f"圖片載入失敗: {str(e)}")

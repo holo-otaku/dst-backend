@@ -23,4 +23,7 @@ class Config:
         'DST_MSSQL', 'Driver={FreeTDS};Server=ip;port=4876;UID=sa;PWD=password;Database=db')
     MAX_CONTENT_LENGTH = 64 * 1024 * 1024  # 單一請求上限（含 base64 圖片）
     IMG_PATH = os.environ.get(
-        'IMG_PATH', './img')
+        'IMG_PATH', './img')  # Image.path 的前綴，檔案本身在 SeaweedFS
+    # SeaweedFS filer 上放檔案的目錄
+    SEAWEEDFS_URL = os.environ.get(
+        'SEAWEEDFS_URL', 'http://localhost:8888/dst/files')

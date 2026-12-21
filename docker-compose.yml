@@ -37,6 +37,21 @@ services:
       interval: 5s
       retries: 20
 
+  # filer 沒有帳號密碼，只開給本機
+  seaweedfs:
+    image: chrislusf/seaweedfs:4.58
+    container_name: dst-seaweedfs
+    ports:
+      - "127.0.0.1:8888:8888"
+    command: server -dir=/data -ip=127.0.0.1 -ip.bind=0.0.0.0 -filer -master.volumeSizeLimitMB=1024 -volume.max=0 -master.electionTimeout=1s
+    volumes:
+      - seaweed_data:/data
+    healthcheck:
+      # 拿得到 fid 才代表可以寫入；/healthz 在重啟後會早十幾秒就回正常
+      test: ["CMD-SHELL", "curl -sf http://127.0.0.1:9333/dir/assign | grep -q fid"]
+      interval: 5s
+      retries: 20
+
   backend:
     build: .
     container_name: dst-backend
@@ -46,13 +61,16 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+      seaweedfs:
+        condition: service_healthy
     env_file: .env  # JWT_SECRET_KEY 等密鑰；下面 environment 的值優先
     environment:
       SQLALCHEMY_DATABASE_URI: postgresql+psycopg://admin:admin@postgres:5432/dst
       IMG_PATH: ./img
+      SEAWEEDFS_URL: http://seaweedfs:8888/dst/files
       GUNICORN_WORKERS: 2
     volumes:
-      - ./img:/usr/app/img
+      - ./img:/usr/app/img  # 只給 scripts.images_seaweedfs 搬移用
     command: >
       sh -c "flask --app app db upgrade
       && python -c 'from app import app; from controller.permission import create_default_permissions; from controller.role import create_admin_role; from controller.user import create_admin_user; app.app_context().push(); create_default_permissions(); create_admin_role(); create_admin_user()'
@@ -75,3 +93,4 @@ services:
 volumes:
   mysql_data:
   pg_data:
+  seaweed_data:

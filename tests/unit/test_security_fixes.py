@@ -13,6 +13,7 @@ from models import model  # noqa: F401
 from models.user import User, Role, Permission
 from models.series import Series, Field, Item
 from models.archive import Archive
+from controller import image_store
 from models.image import Image
 from models.mapping_table import permissions_table
 from routers.routes import Routes
@@ -20,7 +21,7 @@ from middlewares.middlewares import Middlewares
 
 
 @pytest.fixture
-def ctx(tmp_path):
+def ctx(tmp_path, seaweedfs):
     app = Flask(__name__)
     app.config.update(
         TESTING=True,
@@ -28,6 +29,7 @@ def ctx(tmp_path):
         SQLALCHEMY_DATABASE_URI=os.environ.get("TEST_DATABASE_URI", "sqlite:///:memory:"),
         JWT_SECRET_KEY="test-secret-key-that-is-long-enough-32b",
         IMG_PATH=str(tmp_path),
+        SEAWEEDFS_URL=seaweedfs,
     )
     db.init_app(app)
     JWTManager(app)
@@ -180,7 +182,7 @@ def test_image_needs_product_read_and_limit_permission(ctx):
     reader = user("reader", ["product.read"])
     _, _, _, pic, item = catalog(reader, limit_picture=True)
     path = f"{app.config['IMG_PATH']}/x.png"
-    open(path, "wb").write(b"\x89PNG\r\n\x1a\n")
+    image_store.put_file(path, b"\x89PNG\r\n\x1a\n")
     image = Image(name="x", path=path)
     db.session.add(image)
     db.session.flush()
